@@ -63,9 +63,21 @@ describe("isDuplicate + recordDispatch", () => {
 
   it("releases an in-process claim when dispatch setup fails", async () => {
     expect(await claimDispatch(tmpDir, "release-abc123")).toBe(true);
-    releaseDispatchClaim("release-abc123");
+    releaseDispatchClaim(tmpDir, "release-abc123");
     expect(await isDuplicate(tmpDir, "release-abc123")).toBe(false);
     expect(await claimDispatch(tmpDir, "release-abc123")).toBe(true);
+  });
+
+  it("scopes in-process claims to the workspace", async () => {
+    const otherWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), "fabrica-dedup-other-"));
+    try {
+      expect(await claimDispatch(tmpDir, "same-id")).toBe(true);
+      expect(await claimDispatch(otherWorkspace, "same-id")).toBe(true);
+      releaseDispatchClaim(tmpDir, "same-id");
+      releaseDispatchClaim(otherWorkspace, "same-id");
+    } finally {
+      await fs.rm(otherWorkspace, { recursive: true, force: true });
+    }
   });
 });
 
