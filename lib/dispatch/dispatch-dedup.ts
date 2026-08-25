@@ -13,12 +13,18 @@ const DEDUP_FILE = "dispatch-dedup.ndjson";
 const BUCKET_MS = 5 * 60_000; // 5 minutes
 const DEFAULT_TTL_MS = 30 * 60_000; // 30 minutes
 const ACTIVE_CLAIM_TTL_MS = 10 * 60_000; // 10 minutes safety net for in-process races
+const CLAIM_DIR = "dispatch-claims";
 
 type DedupEntry = { id: string; ts: number };
 const activeClaims = new Map<string, number>();
+const activeClaimPaths = new Map<string, string>();
 
 function dedupPath(workspaceDir: string): string {
   return path.join(workspaceDir, DATA_DIR, DEDUP_FILE);
+}
+
+function claimPath(workspaceDir: string, dispatchId: string): string {
+  return path.join(workspaceDir, DATA_DIR, CLAIM_DIR, `${dispatchId}.claim`);
 }
 
 /**
@@ -77,8 +83,22 @@ export async function claimDispatch(workspaceDir: string, dispatchId: string): P
   if (activeClaims.has(dispatchId)) return false;
   const entries = await readEntries(dedupPath(workspaceDir));
   if (entries.some((e) => e.id === dispatchId)) return false;
-  activeClaims.set(dispatchId, Date.now() + ACTIVE_CLAIM_TTL_MS);
-  return true;
+  const filePath = claimPath(workspaceDir, dispatchId);
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  try {
+    await fs.writeFile(filePath, JSON.stringify({ pid: process.pid, ts: Date.now() }), { flag: "wx" });
+    activeClaims.set(dispatchId, Date.now() + ACTIVE_CLAIM_TTL_MS);
+    activeClaimPaths.set(dispatchId, filePath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const stat = await fs.stat(filePath).catch(() => null);
+    if (stat && Date.now() - stat.mtimeMs > ACTIVE_CLAIM_TTL_MS) {
+      await fs.unlink(filePath).catch(() => {});
+      return claimDispatch(workspaceDir, dispatchId);
+    }
+    return false;
+  }
 }
 
 /**
@@ -86,7 +106,10 @@ export async function claimDispatch(workspaceDir: string, dispatchId: string): P
  * dispatch is persisted.
  */
 export function releaseDispatchClaim(dispatchId: string): void {
-  activeClaims.delete(dispatchId);
+  if (!activeClaims.delete(dispatchId)) return;
+  const filePath = activeClaimPaths.get(dispatchId);
+  activeClaimPaths.delete(dispatchId);
+  if (filePath) void fs.unlink(filePath).catch(() => {});
 }
 
 /**
@@ -98,6 +121,8 @@ export async function recordDispatch(workspaceDir: string, dispatchId: string): 
   const entry: DedupEntry = { id: dispatchId, ts: Date.now() };
   await fs.appendFile(filePath, JSON.stringify(entry) + "\n", "utf-8");
   activeClaims.delete(dispatchId);
+  activeClaimPaths.delete(dispatchId);
+  await fs.unlink(claimPath(workspaceDir, dispatchId)).catch(() => {});
 }
 
 /**
@@ -114,4 +139,14 @@ export async function cleanupExpired(workspaceDir: string, ttlMs: number = DEFAU
     await fs.writeFile(tmpPath, content, "utf-8");
     await fs.rename(tmpPath, filePath);
   }
+  const claimsDir = path.join(workspaceDir, DATA_DIR, CLAIM_DIR);
+  const claimEntries = await fs.readdir(claimsDir, { withFileTypes: true }).catch(() => []);
+  const now = Date.now();
+  await Promise.all(claimEntries
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".claim"))
+    .map(async (entry) => {
+      const claimFile = path.join(claimsDir, entry.name);
+      const stat = await fs.stat(claimFile).catch(() => null);
+      if (stat && now - stat.mtimeMs >= ACTIVE_CLAIM_TTL_MS) await fs.unlink(claimFile).catch(() => {});
+    }));
 }

@@ -143,6 +143,8 @@ export async function activateWorker(
     previousLabel?: string;
     /** Slot index within the level's array. If omitted, finds first free slot. */
     slotIndex?: number;
+    /** Reject a stale concurrent pickup instead of overwriting an active slot. */
+    expectedInactive?: boolean;
     /** Deterministic fun name for this slot. */
     name?: string;
   },
@@ -163,6 +165,10 @@ export async function activateWorker(
     // Ensure slot exists
     while (slots.length <= idx) {
       slots.push(emptySlot());
+    }
+
+    if (params.expectedInactive && slots[idx]!.active) {
+      throw new Error(`Worker slot ${role}/${params.level}/${idx} is already active`);
     }
 
     slots[idx] = {
@@ -192,7 +198,7 @@ export async function deactivateWorker(
   workspaceDir: string,
   slugOrChannelId: string,
   role: string,
-  opts?: { level?: string; slotIndex?: number; issueId?: string },
+  opts?: { level?: string; slotIndex?: number; issueId?: string; expectedDispatchCycleId?: string },
 ): Promise<ProjectsData> {
   const { data } = await withProjectsMutation(workspaceDir, (data) => {
     const slug = resolveProjectSlug(data, slugOrChannelId);
@@ -221,6 +227,8 @@ export async function deactivateWorker(
       const slots = rw.levels[level];
       if (slots && idx < slots.length) {
         const slot = slots[idx]!;
+        if (opts?.issueId && slot.issueId !== opts.issueId) return;
+        if (opts?.expectedDispatchCycleId && slot.dispatchCycleId !== opts.expectedDispatchCycleId) return;
         slots[idx] = {
           active: false,
           issueId: null,
