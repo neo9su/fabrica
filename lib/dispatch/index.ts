@@ -399,14 +399,14 @@ export async function dispatchTask(
   } catch (err) {
     // Rollback: deactivate the worker slot since label transition failed
     try {
-      await deactivateWorker(workspaceDir, project.slug, role, { level, slotIndex });
+      await deactivateWorker(workspaceDir, project.slug, role, { level, slotIndex, expectedDispatchCycleId: dispatchCycleId });
     } catch { /* best effort rollback */ }
     throw err;
   }
   if (!labelResult.success) {
     // Rollback: deactivate the worker slot since label transition failed
     try {
-      await deactivateWorker(workspaceDir, project.slug, role, { level, slotIndex });
+      await deactivateWorker(workspaceDir, project.slug, role, { level, slotIndex, expectedDispatchCycleId: dispatchCycleId });
     } catch { /* best effort rollback */ }
     throw new Error(`Label transition failed: ${fromLabel} → ${toLabel} for issue #${issueId}`);
   }
@@ -501,7 +501,12 @@ export async function dispatchTask(
       await resilientLabelTransition(provider, issueId, toLabel, fromLabel,
         (msg) => auditLog(workspaceDir, "dispatch_warning", { step: "send_rollback_label", issue: issueId, msg }).catch(() => {}),
       );
-      await deactivateWorker(workspaceDir, project.slug, role, { level, slotIndex, issueId: String(issueId) });
+      await deactivateWorker(workspaceDir, project.slug, role, {
+        level,
+        slotIndex,
+        issueId: String(issueId),
+        expectedDispatchCycleId: dispatchCycleId,
+      });
     } catch { /* best effort rollback */ }
     throw new Error(`Dispatch send failed for issue #${issueId}: ${(err as Error).message ?? String(err)}`);
   }
@@ -605,6 +610,7 @@ async function recordWorkerState(
     previousLabel: opts.fromLabel,
     slotIndex,
     name: opts.name,
+    expectedInactive: true,
   });
 }
 
