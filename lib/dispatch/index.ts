@@ -398,16 +398,28 @@ export async function dispatchTask(
     );
   } catch (err) {
     // Rollback: deactivate the worker slot since label transition failed
-    try {
-      await deactivateWorker(workspaceDir, project.slug, role, { level, slotIndex, expectedDispatchCycleId: dispatchCycleId });
-    } catch { /* best effort rollback */ }
+    await releaseDispatchSlot({
+      workspaceDir,
+      projectSlug: project.slug,
+      role,
+      level,
+      slotIndex,
+      issueId,
+      dispatchCycleId,
+    });
     throw err;
   }
   if (!labelResult.success) {
     // Rollback: deactivate the worker slot since label transition failed
-    try {
-      await deactivateWorker(workspaceDir, project.slug, role, { level, slotIndex, expectedDispatchCycleId: dispatchCycleId });
-    } catch { /* best effort rollback */ }
+    await releaseDispatchSlot({
+      workspaceDir,
+      projectSlug: project.slug,
+      role,
+      level,
+      slotIndex,
+      issueId,
+      dispatchCycleId,
+    });
     throw new Error(`Label transition failed: ${fromLabel} → ${toLabel} for issue #${issueId}`);
   }
   if (labelResult.dualStateResolved) {
@@ -497,17 +509,18 @@ export async function dispatchTask(
       dispatchEpoch,
     });
   } catch (err) {
-    try {
-      await resilientLabelTransition(provider, issueId, toLabel, fromLabel,
-        (msg) => auditLog(workspaceDir, "dispatch_warning", { step: "send_rollback_label", issue: issueId, msg }).catch(() => {}),
-      );
-      await deactivateWorker(workspaceDir, project.slug, role, {
-        level,
-        slotIndex,
-        issueId: String(issueId),
-        expectedDispatchCycleId: dispatchCycleId,
-      });
-    } catch { /* best effort rollback */ }
+    await rollbackDispatchCommitment({
+      provider,
+      issueId,
+      activeLabel: toLabel,
+      queueLabel: fromLabel,
+      workspaceDir,
+      projectSlug: project.slug,
+      role,
+      level,
+      slotIndex,
+      dispatchCycleId,
+    });
     throw new Error(`Dispatch send failed for issue #${issueId}: ${(err as Error).message ?? String(err)}`);
   }
 
@@ -594,6 +607,63 @@ export async function dispatchTask(
   const announcement = buildAnnouncement(level, role, sessionAction, issueId, issueTitle, issueUrl, resolvedRole, botName);
 
   return { sessionAction, sessionKey, level, model, announcement };
+}
+
+async function rollbackDispatchCommitment(opts: {
+  provider: import("../providers/provider.js").IssueProvider;
+  issueId: number;
+  activeLabel: string;
+  queueLabel: string;
+  workspaceDir: string;
+  projectSlug: string;
+  role: string;
+  level: string;
+  slotIndex: number;
+  dispatchCycleId: string;
+}): Promise<void> {
+  // Compensating actions are independent: a provider failure must not prevent
+  // the slot release, while cycle fencing prevents a stale rollback from
+  // deactivating a newer pickup in the same slot.
+  try {
+    await resilientLabelTransition(opts.provider, opts.issueId, opts.activeLabel, opts.queueLabel,
+      (msg) => auditLog(opts.workspaceDir, "dispatch_warning", {
+        step: "send_rollback_label", issue: opts.issueId, msg,
+      }).catch(() => {}),
+    );
+  } catch (error) {
+    await auditLog(opts.workspaceDir, "dispatch_warning", {
+      step: "send_rollback_label_failed",
+      issue: opts.issueId,
+      error: (error as Error).message ?? String(error),
+    }).catch(() => {});
+  }
+
+  await releaseDispatchSlot(opts);
+}
+
+async function releaseDispatchSlot(opts: {
+  workspaceDir: string;
+  projectSlug: string;
+  role: string;
+  level: string;
+  slotIndex: number;
+  issueId: number;
+  dispatchCycleId: string;
+}): Promise<void> {
+  try {
+    await deactivateWorker(opts.workspaceDir, opts.projectSlug, opts.role, {
+      level: opts.level,
+      slotIndex: opts.slotIndex,
+      issueId: String(opts.issueId),
+      expectedDispatchCycleId: opts.dispatchCycleId,
+    });
+  } catch (error) {
+    await auditLog(opts.workspaceDir, "dispatch_warning", {
+      step: "send_rollback_slot_failed",
+      issue: opts.issueId,
+      error: (error as Error).message ?? String(error),
+    }).catch(() => {});
+  }
 }
 
 async function recordWorkerState(

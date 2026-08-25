@@ -375,6 +375,45 @@ describe("dispatch atomicity (C2 fix)", () => {
     expect(callOrder).toContain("deactivateWorker");
     expect(callOrder).not.toContain("sendToAgent");
   });
+
+  it("releases the slot even when label rollback fails after send failure", async () => {
+    const { deactivateWorker: mockDeactivate } = await import("../../lib/projects/index.js");
+    const { sendToAgent: mockSend } = await import("../../lib/dispatch/session.js");
+
+    mockResilientLabelTransition
+      .mockResolvedValueOnce({ success: true, dualStateResolved: false })
+      .mockRejectedValueOnce(new Error("provider unavailable"));
+    (mockSend as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("runtime unavailable"));
+
+    const { dispatchTask } = await import("../../lib/dispatch/index.js");
+
+    await expect(dispatchTask({
+      workspaceDir: "/tmp/test-ws",
+      agentId: "test-agent",
+      project: {
+        name: "test-project",
+        slug: "test-project",
+        channels: [],
+        workers: { developer: { levels: { junior: [{ sessionKey: null, issueId: null, active: false, startTime: null, previousLabel: null, name: null, lastIssueId: null }] } } },
+        baseBranch: "main",
+      } as any,
+      issueId: 42,
+      issueTitle: "Test Issue",
+      issueDescription: "desc",
+      issueUrl: "https://github.com/test/1",
+      role: "developer",
+      level: "junior",
+      fromLabel: "To Do",
+      toLabel: "Doing",
+      provider: makeProvider(),
+      runCommand: makeRunCommand(),
+    })).rejects.toThrow("runtime unavailable");
+
+    expect(mockDeactivate).toHaveBeenCalledWith("/tmp/test-ws", "test-project", "developer", expect.objectContaining({
+      issueId: "42",
+      expectedDispatchCycleId: expect.any(String),
+    }));
+  });
 });
 
 // ---------------------------------------------------------------------------
