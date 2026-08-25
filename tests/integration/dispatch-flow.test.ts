@@ -217,6 +217,7 @@ describe("dispatchTask — happy path", () => {
     mockFetchGatewaySessions.mockResolvedValue(
       new Map([["agent:unknown:subagent:my-project-developer-junior-alice", { percentUsed: 10, totalTokens: 100, contextTokens: 10 }]]),
     );
+    mockIsSessionAlive.mockReturnValue(true);
     mockGetRoleWorker.mockReturnValue({ levels: {} });
     mockGetIssueRuntime.mockReturnValue(null);
   });
