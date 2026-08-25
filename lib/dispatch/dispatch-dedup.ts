@@ -106,8 +106,8 @@ export async function claimDispatch(workspaceDir: string, dispatchId: string): P
  * dispatch is persisted.
  */
 export function releaseDispatchClaim(dispatchId: string): void {
-  if (!activeClaims.delete(dispatchId)) return;
   const filePath = activeClaimPaths.get(dispatchId);
+  activeClaims.delete(dispatchId);
   activeClaimPaths.delete(dispatchId);
   if (filePath) void fs.unlink(filePath).catch(() => {});
 }
