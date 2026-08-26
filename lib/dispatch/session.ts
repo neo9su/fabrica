@@ -178,14 +178,6 @@ export async function ensureSessionReady(
   for (let attempt = 0; attempt < confirmAttempts; attempt++) {
     const sessions = await fetchGatewaySessions(undefined, runCommand).catch(() => null);
     if (sessions === null) {
-      await auditLog(workspaceDir, "dispatch_warning", {
-        step: "confirmSession",
-        sessionKey,
-        ...(normalizedLabel.label ? { sessionLabel: normalizedLabel.label } : {}),
-        ...(normalizedLabel.fullLabel ? { sessionLabelFull: normalizedLabel.fullLabel } : {}),
-        error: SESSION_CONFIRMATION_FAILED,
-        note: "gateway_session_lookup_unavailable",
-      }).catch(() => {});
       throw new Error(`${SESSION_CONFIRMATION_FAILED}: gateway session lookup unavailable`);
     }
     if (isSessionAlive(sessionKey, sessions)) return;
