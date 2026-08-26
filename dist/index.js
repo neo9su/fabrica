@@ -119015,8 +119015,10 @@ init_logger();
 
 // lib/runtime-mode.ts
 function isGatewayServerProcess(argv = process.argv) {
-  if (process.env.OPENCLAW_SERVICE_KIND === "gateway") return true;
   const cliArgs = argv.slice(2);
+  if (cliArgs[0] && cliArgs[0] !== "gateway") return false;
+  if (cliArgs[0] === "gateway" && cliArgs[1] && !cliArgs[1].startsWith("-")) return false;
+  if (process.env.OPENCLAW_SERVICE_KIND === "gateway") return true;
   if (cliArgs[0] !== "gateway") return false;
   const next = cliArgs[1];
   return !next || next.startsWith("-");
@@ -119090,6 +119092,21 @@ bootstrapTelemetry();
 init_logger();
 init_context3();
 init_schema();
+function isCliMetadataRuntime(api) {
+  const registrationMode = api.registrationMode;
+  return registrationMode === "cli-metadata" || typeof api.runtime?.config?.loadConfig !== "function";
+}
+function getRuntimeRunCommand(api) {
+  if (isCliMetadataRuntime(api)) {
+    return (async () => {
+      throw new Error("Fabrica runtime-dependent CLI operation is unavailable during metadata registration");
+    });
+  }
+  if (!api.runtime?.system) {
+    throw new Error("Fabrica requires a complete OpenClaw runtime outside CLI metadata registration");
+  }
+  return api.runtime.system.runCommandWithTimeout;
+}
 function createPluginContext(api) {
   const logger6 = getLogger({ plugin: "fabrica" });
   const rawConfig = api.pluginConfig;
@@ -119100,9 +119117,11 @@ function createPluginContext(api) {
       throw new Error(`pluginConfig validation failed: ${issues.join("; ")}`);
     }
   }
+  const runtime = api.runtime;
+  const runCommand = getRuntimeRunCommand(api);
   return {
-    runCommand: api.runtime.system.runCommandWithTimeout,
-    runtime: api.runtime,
+    runCommand,
+    runtime,
     pluginConfig: api.pluginConfig,
     config: api.config,
     sdkLogger: api.logger,
@@ -150065,16 +150084,19 @@ async function syncGitHubMergeGovernance(_params) {
 }
 
 // lib/setup/cli.ts
-function getDefaultWorkspaceDir(runtime) {
+function getDefaultWorkspaceDir(runtime, config2, workspaceDir) {
+  if (workspaceDir) return workspaceDir;
+  const configuredWorkspace = config2?.agents?.defaults?.workspace;
+  if (typeof configuredWorkspace === "string" && configuredWorkspace) return configuredWorkspace;
   try {
-    const config2 = runtime.config.loadConfig();
-    return config2.agents?.defaults?.workspace ?? void 0;
+    const config3 = runtime.config.loadConfig();
+    return config3.agents?.defaults?.workspace ?? void 0;
   } catch {
     return void 0;
   }
 }
-function requireWorkspaceDir2(runtime, workspaceDir) {
-  const resolved = workspaceDir ?? getDefaultWorkspaceDir(runtime);
+function requireWorkspaceDir2(runtime, workspaceDir, config2, cliWorkspaceDir) {
+  const resolved = workspaceDir ?? getDefaultWorkspaceDir(runtime, config2, cliWorkspaceDir);
   if (!resolved) {
     console.error("Error: workspace directory not found. Use --workspace or configure agent defaults.workspace");
     process.exit(1);
@@ -150157,7 +150179,7 @@ function registerCli(program, ctx) {
   });
   const doctor = fabrica.command("doctor").description("Diagnose workspace integrity and optionally auto-fix issues");
   doctor.command("workspace").description("Diagnose workspace integrity and optionally auto-fix issues").option("-w, --workspace <path>", "Workspace directory").option("--fix", "Apply fixes for detected issues").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     const result = await runDoctor({ workspacePath: workspaceDir, fix: opts.fix ?? false, pluginConfig: ctx.pluginConfig });
     printDoctorResult(result, true);
     if (result.errors > 0 && !opts.fix) {
@@ -150181,7 +150203,7 @@ function registerCli(program, ctx) {
     process.exit(result.errors > 0 ? 1 : 0);
   });
   doctor.command("issue").description("Inspect one Fabrica issue/run with convergence and PR context").requiredOption("-p, --project <slug>", "Project slug").requiredOption("-i, --issue <id>", "Issue number").option("-w, --workspace <path>", "Workspace directory").option("--json", "Emit machine-readable JSON").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     const issueId = Number.parseInt(String(opts.issue), 10);
     if (!Number.isFinite(issueId)) {
       console.error(`Invalid issue id: ${opts.issue}`);
@@ -150201,7 +150223,7 @@ function registerCli(program, ctx) {
     console.log(formatIssueDoctor(result));
   });
   doctor.option("-w, --workspace <path>", "Workspace directory").option("--fix", "Apply fixes for detected issues").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     const result = await runDoctor({ workspacePath: workspaceDir, fix: opts.fix ?? false, pluginConfig: ctx.pluginConfig });
     printDoctorResult(result, true);
     if (result.errors > 0 && !opts.fix) {
@@ -150210,13 +150232,13 @@ function registerCli(program, ctx) {
     process.exit(result.errors > 0 ? 1 : 0);
   });
   fabrica.command("validate").description("Validate workspace integrity (read-only, no fixes)").option("-w, --workspace <path>", "Workspace directory").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     const result = await runDoctor({ workspacePath: workspaceDir, fix: false, pluginConfig: ctx.pluginConfig });
     printDoctorResult(result, false);
     process.exit(result.errors > 0 ? 1 : 0);
   });
   fabrica.command("metrics").description("Show operational metrics from the Fabrica audit log").option("-w, --workspace <path>", "Workspace directory").option("--json", "Emit machine-readable JSON").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     try {
       const metrics2 = await computeMetrics(workspaceDir);
       if (opts.json) {
@@ -150292,7 +150314,7 @@ function registerCli(program, ctx) {
     console.log(`  GitHub events skipped: ${result.githubEventsSkipped}`);
   });
   workspace.command("cleanup").description("Clean workspace bootstrap artifacts managed by Fabrica").option("-w, --workspace <path>", "Workspace directory").option("--json", "Emit machine-readable JSON").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     await cleanupWorkspace(workspaceDir);
     if (opts.json) {
       console.log(JSON.stringify({ workspaceDir, cleaned: true }, null, 2));
@@ -150301,7 +150323,7 @@ function registerCli(program, ctx) {
     console.log(`Workspace cleanup complete: ${workspaceDir}`);
   });
   github.command("events").description("Inspect persisted GitHub webhook events recorded by Fabrica").option("-w, --workspace <path>", "Workspace directory").option("--status <status>", "Filter by event status (pending|processing|success|failed|skipped)").option("--event <name>", "Filter by GitHub event name").option("--pr <number>", "Filter by PR number").option("--dead-letter", "Only show events dead-lettered by the retry policy").option("--limit <n>", "Maximum records to print", "20").option("--json", "Emit machine-readable JSON").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     const { eventStore } = await createGitHubStores(workspaceDir, { logger: ctx.logger });
     const store = eventStore;
     const records = await store.listEvents({
@@ -150338,7 +150360,7 @@ function registerCli(program, ctx) {
     }
   });
   github.command("process-events").description("Process pending persisted GitHub webhook events through the Fabrica repair loop").option("-w, --workspace <path>", "Workspace directory").option("--backend <backend>", "Preferred store backend (sqlite|file)").option("--json", "Emit machine-readable JSON").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     const result = await processPendingGitHubEventsForWorkspace({
       workspaceDir,
       pluginConfig: ctx.pluginConfig,
@@ -150359,7 +150381,7 @@ function registerCli(program, ctx) {
     console.log(`  Quality gate updates: ${result.qualityGateUpdates}`);
   });
   github.command("replay").description("Replay one persisted GitHub webhook delivery through Fabrica").requiredOption("--delivery <id>", "GitHub delivery ID to replay").option("-w, --workspace <path>", "Workspace directory").option("--backend <backend>", "Preferred store backend (sqlite|file)").option("--json", "Emit machine-readable JSON").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     const result = await replayGitHubDeliveryForWorkspace({
       workspaceDir,
       deliveryId: opts.delivery,
@@ -150382,7 +150404,7 @@ function registerCli(program, ctx) {
     console.log(`  Quality gate updates: ${result.qualityGateUpdates}`);
   });
   github.command("reconcile-pr").description("Reconcile one PR from persisted GitHub events").requiredOption("--pr <number>", "PR number to reconcile").option("-w, --workspace <path>", "Workspace directory").option("--backend <backend>", "Preferred store backend (sqlite|file)").option("--json", "Emit machine-readable JSON").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     const result = await reconcileGitHubPullRequestForWorkspace({
       workspaceDir,
       prNumber: Number(opts.pr),
@@ -150405,7 +150427,7 @@ function registerCli(program, ctx) {
     console.log(`  Quality gate updates: ${result.qualityGateUpdates}`);
   });
   github.command("dead-letter").description("Inspect GitHub webhook deliveries moved to dead-letter state").option("-w, --workspace <path>", "Workspace directory").option("--limit <n>", "Maximum records to print", "20").option("--json", "Emit machine-readable JSON").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     const { eventStore, backend } = await createGitHubStores(workspaceDir, { logger: ctx.logger });
     const records = await eventStore.listEvents({
       deadLetter: true,
@@ -150484,7 +150506,7 @@ function registerCli(program, ctx) {
   });
   const configCmd = fabrica.command("config").description("Stable Fabrica config/workspace validation wrappers");
   configCmd.command("validate").description("Validate Fabrica workspace/config (read-only wrapper around doctor)").option("-w, --workspace <path>", "Workspace directory").option("--json", "Emit machine-readable JSON").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     const result = await runDoctor({ workspacePath: workspaceDir, fix: false });
     if (opts.json) {
       console.log(JSON.stringify(result, null, 2));
@@ -150494,7 +150516,7 @@ function registerCli(program, ctx) {
     process.exit(result.errors > 0 ? 1 : 0);
   });
   fabrica.command("status").description("Show operational overview: projects, workers, queues").option("-w, --workspace <path>", "Workspace directory").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     try {
       const data = await readProjects(workspaceDir);
       const projects = Object.entries(data.projects);
@@ -150531,7 +150553,7 @@ Projects: ${projects.length}
   });
   const channel = fabrica.command("channel").description("Manage project channels (register, deregister, list)");
   channel.command("register").description("Register/link a channel to a project").requiredOption("-p, --project <name>", "Project name or slug").requiredOption("-c, --channel-id <id>", "Channel ID (e.g., Telegram group ID)").option("-t, --type <type>", "Channel type (telegram, discord, slack, whatsapp)", "telegram").option("-n, --name <name>", "Display name for this channel").option("-w, --workspace <path>", "Workspace directory (defaults to agent defaults.workspace)").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     try {
       const data = await readProjects(workspaceDir);
       const slug = opts.project.toLowerCase().replace(/\s+/g, "-");
@@ -150583,7 +150605,7 @@ Projects: ${projects.length}
     }
   });
   channel.command("unlink").description("Unlink a channel from a project").requiredOption("-p, --project <name>", "Project name or slug").requiredOption("-c, --channel-id <id>", "Channel ID to remove").option("-y, --yes", "Skip confirmation prompt").option("-w, --workspace <path>", "Workspace directory (defaults to agent defaults.workspace)").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     try {
       const data = await readProjects(workspaceDir);
       const slug = opts.project.toLowerCase().replace(/\s+/g, "-");
@@ -150641,7 +150663,7 @@ Projects: ${projects.length}
     }
   });
   channel.command("list").description("List channels for a project (or all projects)").option("-p, --project <name>", "Project name or slug (omit to list all)").option("-w, --workspace <path>", "Workspace directory (defaults to agent defaults.workspace)").action(async (opts) => {
-    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace);
+    const workspaceDir = requireWorkspaceDir2(ctx.runtime, opts.workspace, ctx.config, ctx.cliWorkspaceDir);
     try {
       const data = await readProjects(workspaceDir);
       if (opts.project) {
@@ -151557,6 +151579,12 @@ var plugin = {
   },
   register(api) {
     const ctx = createPluginContext(api);
+    if (isCliMetadataRuntime(api)) {
+      api.registerCli(({ program, config: config2, workspaceDir }) => registerCli(program, { ...ctx, config: config2 ?? ctx.config, cliWorkspaceDir: workspaceDir }), {
+        commands: ["fabrica"]
+      });
+      return;
+    }
     api.registerTool(createTaskStartTool(ctx), { names: ["task_start"] });
     api.registerTool(createWorkFinishTool(ctx), { names: ["work_finish"] });
     api.registerTool(createTaskCreateTool(ctx), { names: ["task_create"] });
@@ -151583,7 +151611,7 @@ var plugin = {
     api.registerTool(createWorkflowGuideTool(ctx), { names: ["workflow_guide"] });
     api.registerTool(createConfigTool(ctx), { names: ["config"] });
     api.registerTool(createGenesisTool(ctx), { names: ["genesis"] });
-    api.registerCli(({ program }) => registerCli(program, ctx), {
+    api.registerCli(({ program, config: config2, workspaceDir }) => registerCli(program, { ...ctx, config: config2 ?? ctx.config, cliWorkspaceDir: workspaceDir }), {
       commands: ["fabrica"]
     });
     registerHeartbeatService(api, ctx);
