@@ -412,7 +412,7 @@ export async function projectTick(opts: {
         // F1-3: Record dispatch for dedup
         await recordDispatch(workspaceDir, dispatchId).catch(() => {}); // best-effort
       } catch (err) {
-        releaseDispatchClaim(dispatchId);
+        releaseDispatchClaim(workspaceDir, dispatchId);
         skipped.push({ role, reason: `Dispatch failed: ${(err as Error).message}` });
         continue;
       }
